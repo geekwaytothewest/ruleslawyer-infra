@@ -103,6 +103,7 @@ export class ServicesStack extends cdk.Stack {
         repositoryName: name,
         removalPolicy: cdk.RemovalPolicy.RETAIN,
         lifecycleRules: [{ maxImageCount: 10 }],
+        imageScanOnPush: true,
       });
 
     // Only the two container workloads keep ECR repos. The three static SPAs
@@ -364,7 +365,10 @@ export class ServicesStack extends cdk.Stack {
         vpcSubnets: { subnetType: ec2.SubnetType.PUBLIC },
         assignPublicIp: true,
         securityGroups: [ecsSg],
-        enableExecuteCommand: true,
+        // ECS Exec (a shell inside a running container, which can read the
+        // task's secrets) is unused, so it's off. Turning it back on only
+        // affects tasks started afterwards.
+        enableExecuteCommand: false,
         // nonprod runs entirely on Fargate Spot (~70% cheaper); prod stays on
         // on-demand Fargate for stability during the convention.
         capacityProviderStrategies:

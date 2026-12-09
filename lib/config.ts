@@ -104,6 +104,13 @@ export interface EnvConfig {
     venueCidrs?: DbCidrAllow[];
     /** Max /api/* requests per venue IP per 5 minutes. Needed if venueCidrs is non-empty. */
     venueApiRequestsPer5MinPerIp?: number;
+    /**
+     * Adds the AWS managed rule groups (IP reputation, known bad inputs, common
+     * exploits) across the whole site. Separate from `action` so the rate limits
+     * and these can move to 'block' independently. Before 'block', check their
+     * sampled requests for false positives. Omit to leave them off.
+     */
+    managedRulesAction?: 'count' | 'block';
   };
   backend: {
     cpu: number;
@@ -270,6 +277,7 @@ export const envConfig: Record<EnvName, EnvConfig> = {
       apiRequestsPer5MinPerIp: 10_000,
       venueCidrs: [],
       venueApiRequestsPer5MinPerIp: 100_000,
+      managedRulesAction: 'count',
     },
     backend: {
       cpu: 256,
