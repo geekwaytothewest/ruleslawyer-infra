@@ -43,7 +43,7 @@ export class DataStack extends cdk.Stack {
     }
 
     // ── RDS Postgres ──────────────────────────────────────────────────────
-    // Postgres 14.x to match the Docker Compose dev setup.
+    // Postgres 17 to match the Docker Compose dev setup.
     // Instance class: t3.micro for nonprod, t3.small for prod.
     // Adjust storage and instance class to match your existing RDS instance.
     const instanceType =
@@ -56,11 +56,25 @@ export class DataStack extends cdk.Stack {
     // so editing it never changes the subnet group / forces an RDS replacement.
     const dbPubliclyAccessible = config.dbPubliclyAccessible;
 
+    const engine = rds.DatabaseInstanceEngine.postgres({
+      version: rds.PostgresEngineVersion.VER_17,
+    });
+
+    // Rejects unencrypted connections. RDS defaults to this from 15 on; it's
+    // set here so it's explicit.
+    const parameterGroup = new rds.ParameterGroup(this, 'PostgresParams', {
+      engine,
+      description: `${orgName}-${envName} Postgres settings`,
+      parameters: { 'rds.force_ssl': '1' },
+    });
+
     const db = new rds.DatabaseInstance(this, 'Postgres', {
       instanceIdentifier: `${orgName}-${envName}`,
-      engine: rds.DatabaseInstanceEngine.postgres({
-        version: rds.PostgresEngineVersion.VER_14,
-      }),
+      engine,
+      parameterGroup,
+      // A major version change is refused without this. The upgrade happens in
+      // place, with downtime while RDS upgrades and reboots.
+      allowMajorVersionUpgrade: true,
       instanceType,
       // The dataset is tiny (~25MB backup), so provision the RDS minimum (20 GiB)
       // rather than the CDK default of 100 GiB — storage is billed on the
