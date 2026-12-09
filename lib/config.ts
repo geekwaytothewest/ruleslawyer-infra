@@ -76,6 +76,35 @@ export interface EnvConfig {
    *   { cidr: '198.51.100.0/24', description: 'office' }
    */
   dbAllowedCidrs?: DbCidrAllow[];
+  /**
+   * AWS WAF on the CloudFront distribution: a per-IP rate limit on /api/*,
+   * meant only to stop floods. Omit → no WAF (no WAF cost: ~$5/mo for the ACL,
+   * $1/mo per rule, $0.60 per million requests).
+   *
+   * Per-user fairness is the backend's job (it rate-limits on the JWT user, see
+   * ruleslawyer-backend src/guards/auth/rate-limit.ts). An IP can't stand for a
+   * user here: at the convention most attendees share the venue wifi's one or
+   * few public IPs, and the dashboard's server-side calls (backendFetch) come
+   * from the frontend ECS tasks' IPs. So the per-IP limit must be far above
+   * anything one legitimate IP sends, and the venue gets its own, higher one.
+   */
+  waf?: {
+    /**
+     * 'count' only records matches (CloudWatch metrics + sampled requests) so
+     * you can see real traffic before enforcing; 'block' returns 403.
+     */
+    action: 'count' | 'block';
+    /** Max /api/* requests per IP per 5 minutes. */
+    apiRequestsPer5MinPerIp: number;
+    /**
+     * The convention venue's public NAT IP(s), same format as `dbAllowedCidrs`.
+     * Get them from the venue's IT contact before the con, or from the WAF
+     * sampled requests / ALB logs on day one. Leave empty outside the con.
+     */
+    venueCidrs?: DbCidrAllow[];
+    /** Max /api/* requests per venue IP per 5 minutes. Needed if venueCidrs is non-empty. */
+    venueApiRequestsPer5MinPerIp?: number;
+  };
   backend: {
     cpu: number;
     memoryMiB: number;
@@ -225,6 +254,15 @@ export const envConfig: Record<EnvName, EnvConfig> = {
       { cidr: '69.243.149.242/32', description: 'Mattie Duplex' },
       { cidr: '24.52.164.175/32', description: 'Weef House' }
     ],
+    // Starts in 'count': check the WAF metrics / sampled requests for the peak
+    // per-IP rate (especially from the venue at the con) before switching to
+    // 'block'. 10k per 5 min is ~33 req/s from a single IP, sustained.
+    waf: {
+      action: 'count',
+      apiRequestsPer5MinPerIp: 10_000,
+      venueCidrs: [],
+      venueApiRequestsPer5MinPerIp: 100_000,
+    },
     backend: {
       cpu: 256,
       memoryMiB: 2048,

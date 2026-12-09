@@ -11,6 +11,16 @@
  * See ruleslawyer-backend/Documentation/AUTH0_TENANT_SETUP.md §2.
  */
 exports.onExecutePostLogin = async (event, api) => {
+  // The backend identifies users by email alone, so an unverified email would
+  // let someone sign up as another person's address and inherit their account,
+  // permissions and badges. Refuse to issue a token until it's verified.
+  if (!event.user.email || event.user.email_verified !== true) {
+    api.access.deny(
+      'Please verify your email address before signing in. Check your inbox for the verification link.',
+    );
+    return;
+  }
+
   api.accessToken.setCustomClaim('user_email', event.user.email);
   api.accessToken.setCustomClaim('user_name', event.user.name);
 };

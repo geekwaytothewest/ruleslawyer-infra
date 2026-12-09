@@ -5,8 +5,32 @@ import * as origins from 'aws-cdk-lib/aws-cloudfront-origins';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import * as elbv2 from 'aws-cdk-lib/aws-elasticloadbalancingv2';
 import * as s3 from 'aws-cdk-lib/aws-s3';
+import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
+import * as wafv2 from 'aws-cdk-lib/aws-wafv2';
 import { Construct } from 'constructs';
 import { EnvConfig, EnvName, orgName } from './config';
+
+/** Header CloudFront adds to origin requests to prove they came through our distribution. */
+export const ORIGIN_VERIFY_HEADER = 'X-Origin-Verify';
+
+/**
+ * AWS-managed prefix list `com.amazonaws.global.cloudfront.origin-facing`. Its
+ * ID differs per region, so it's looked up here rather than with
+ * ec2.PrefixList.fromLookup, which would need AWS credentials at synth time.
+ * Check or add a region with:
+ *   aws ec2 describe-managed-prefix-lists --region <region> \
+ *     --filters Name=prefix-list-name,Values=com.amazonaws.global.cloudfront.origin-facing
+ */
+function cloudFrontOriginPrefixList(region: string): string {
+  const ids: Record<string, string> = {
+    'us-east-1': 'pl-3b927c52',
+  };
+  const id = ids[region];
+  if (!id) {
+    throw new Error(`No CloudFront origin-facing prefix list ID known for region ${region}`);
+  }
+  return id;
+}
 
 interface NetworkStackProps extends cdk.StackProps {
   envName: EnvName;
@@ -24,6 +48,8 @@ export class NetworkStack extends cdk.Stack {
   readonly spaBucket: s3.Bucket;
   /** CloudFront distribution — the public front door (SPAs from S3, /api & the apex dashboard from the ALB) */
   readonly distribution: cloudfront.Distribution;
+  /** Value CloudFront sends in ORIGIN_VERIFY_HEADER; the ALB's listener rules require it */
+  readonly originVerifySecret: secretsmanager.Secret;
 
   constructor(scope: Construct, id: string, props: NetworkStackProps) {
     super(scope, id, props);
@@ -51,10 +77,22 @@ export class NetworkStack extends cdk.Stack {
     this.albSg = new ec2.SecurityGroup(this, 'AlbSg', {
       vpc: this.vpc,
       securityGroupName: `${orgName}-${envName}-alb`,
+      // Stale wording (it's CloudFront-only now, see below), but a security
+      // group's description can't be changed in place: editing it would
+      // replace the SG and every SG rule that references it.
       description: 'ALB: allow inbound HTTP/HTTPS from internet',
     });
-    this.albSg.addIngressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(80));
-    this.albSg.addIngressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(443));
+    // CloudFront is the only way in. Without this, anyone with the ALB's
+    // *.elb.amazonaws.com name could skip the WAF and spoof X-Forwarded-For
+    // (the backend trusts 2 proxy hops). Only 443: CloudFront connects to the
+    // origin over HTTPS, and the managed prefix list counts as ~55 of the SG's
+    // 60-rule quota, so there's room for one port only. ECS health checks are
+    // unaffected: those go ALB → task, under the ECS SG's rule.
+    this.albSg.addIngressRule(
+      ec2.Peer.prefixList(cloudFrontOriginPrefixList(this.region)),
+      ec2.Port.tcp(443),
+      'HTTPS from CloudFront origin-facing servers only',
+    );
 
     this.ecsSg = new ec2.SecurityGroup(this, 'EcsSg', {
       vpc: this.vpc,
@@ -102,18 +140,13 @@ export class NetworkStack extends cdk.Stack {
       vpcSubnets: { subnetType: ec2.SubnetType.PUBLIC },
     });
 
-    // HTTP → HTTPS redirect
-    this.alb.addListener('HttpListener', {
-      port: 80,
-      defaultAction: elbv2.ListenerAction.redirect({
-        protocol: 'HTTPS',
-        port: '443',
-        permanent: true,
-      }),
-    });
-
+    // No port 80 listener: viewers hit CloudFront, which does the HTTP → HTTPS
+    // redirect itself (viewerProtocolPolicy) and talks to the ALB over HTTPS.
     this.httpsListener = this.alb.addListener('HttpsListener', {
       port: 443,
+      // Don't let CDK add its default 0.0.0.0/0 ingress for the listener port;
+      // the albSg rule above (CloudFront only) is the intended access.
+      open: false,
       certificates: [cert],
       // 503 for any unmatched path — each service adds its own rules
       defaultAction: elbv2.ListenerAction.fixedResponse(503, {
@@ -181,8 +214,37 @@ function handler(event) {
     // forward to the ALB with caching disabled and all viewer headers/cookies
     // passed so auth and the API behave exactly as before.
     const s3Origin = origins.S3BucketOrigin.withOriginAccessControl(this.spaBucket);
+    // Shared secret CloudFront adds to every request it forwards to the ALB.
+    // The ALB's listener rules (services-stack makeService) only match when
+    // it's present, so another AWS customer's CloudFront distribution aimed at
+    // our ALB (which the albSg prefix-list rule still admits) gets the
+    // listener's default 503. CloudFront replaces any viewer-sent header of
+    // the same name, so it can't be supplied from outside.
+    //
+    // Both CloudFront and the ALB store the resolved value in their config, so
+    // it's hidden from the internet, not from readers of this AWS account.
+    //
+    // DON'T rotate it in Secrets Manager directly: CloudFormation resolves the
+    // value only when each resource is next updated, and CloudFront takes
+    // minutes to propagate, so the two sides would disagree → 503s. To rotate:
+    // (1) add the new value as a second accepted value on the listener-rule
+    // condition and deploy, (2) switch CloudFront to it and deploy,
+    // (3) drop the old value and deploy.
+    this.originVerifySecret = new secretsmanager.Secret(this, 'OriginVerifySecret', {
+      secretName: `${orgName}-${envName}-origin-verify`,
+      description: `Header value CloudFront sends to the ALB (${ORIGIN_VERIFY_HEADER})`,
+      generateSecretString: {
+        // ALB header conditions treat * and ? as wildcards; keep it alphanumeric.
+        excludePunctuation: true,
+        passwordLength: 48,
+      },
+    });
+
     const albOrigin = new origins.LoadBalancerV2Origin(this.alb, {
       protocolPolicy: cloudfront.OriginProtocolPolicy.HTTPS_ONLY,
+      customHeaders: {
+        [ORIGIN_VERIFY_HEADER]: this.originVerifySecret.secretValue.unsafeUnwrap(),
+      },
     });
 
     const albBehavior: cloudfront.BehaviorOptions = {
@@ -204,8 +266,13 @@ function handler(event) {
       }],
     });
 
+    const webAcl = config.waf
+      ? this.createApiRateLimitAcl(envName, config.waf)
+      : undefined;
+
     this.distribution = new cloudfront.Distribution(this, 'Distribution', {
       comment: `${orgName}-${envName} front door`,
+      webAclId: webAcl?.attrArn,
       certificate: cert,
       domainNames: [config.domainName],
       // Default → ALB, preserving the listener's "no route" 503 for unknown paths.
@@ -241,5 +308,103 @@ function handler(event) {
     });
     new cdk.CfnOutput(this, 'DistributionId', { value: this.distribution.distributionId });
     new cdk.CfnOutput(this, 'SpaBucketName', { value: this.spaBucket.bucketName });
+  }
+
+  /**
+   * WAF web ACL with per-IP rate limits on /api/*, attached to CloudFront.
+   * See `EnvConfig.waf` for why these are flood guards only: per-user limits
+   * live in the backend. A CLOUDFRONT-scoped ACL must be created in us-east-1,
+   * where this stack already is (the ACM cert above has the same requirement).
+   */
+  private createApiRateLimitAcl(
+    envName: EnvName,
+    waf: NonNullable<EnvConfig['waf']>,
+  ): wafv2.CfnWebACL {
+    const prefix = `${orgName}-${envName}`;
+    const action = waf.action === 'block' ? { block: {} } : { count: {} };
+    const visibility = (metricName: string) => ({
+      cloudWatchMetricsEnabled: true,
+      sampledRequestsEnabled: true,
+      metricName: `${prefix}-${metricName}`,
+    });
+
+    const isApi: wafv2.CfnWebACL.StatementProperty = {
+      byteMatchStatement: {
+        fieldToMatch: { uriPath: {} },
+        positionalConstraint: 'STARTS_WITH',
+        searchString: '/api/',
+        textTransformations: [{ priority: 0, type: 'NONE' }],
+      },
+    };
+    const rateLimit = (
+      limit: number,
+      scopeDownStatement: wafv2.CfnWebACL.StatementProperty,
+    ): wafv2.CfnWebACL.StatementProperty => ({
+      rateBasedStatement: {
+        limit,
+        aggregateKeyType: 'IP',
+        evaluationWindowSec: 300,
+        scopeDownStatement,
+      },
+    });
+
+    const venueCidrs = (waf.venueCidrs ?? []).map((entry) =>
+      typeof entry === 'string' ? entry : entry.cidr,
+    );
+    const rules: wafv2.CfnWebACL.RuleProperty[] = [];
+
+    if (venueCidrs.length > 0) {
+      if (waf.venueApiRequestsPer5MinPerIp === undefined) {
+        throw new Error('waf.venueCidrs is set but waf.venueApiRequestsPer5MinPerIp is not');
+      }
+      const venueIps = new wafv2.CfnIPSet(this, 'VenueIpSet', {
+        name: `${prefix}-venue`,
+        description: 'Convention venue public IPs (higher API rate limit)',
+        scope: 'CLOUDFRONT',
+        ipAddressVersion: 'IPV4',
+        addresses: venueCidrs,
+      });
+      const isVenue: wafv2.CfnWebACL.StatementProperty = {
+        ipSetReferenceStatement: { arn: venueIps.attrArn },
+      };
+
+      rules.push({
+        name: 'ApiRatePerVenueIp',
+        priority: 0,
+        action,
+        statement: rateLimit(waf.venueApiRequestsPer5MinPerIp, {
+          andStatement: { statements: [isApi, isVenue] },
+        }),
+        visibilityConfig: visibility('api-rate-venue-ip'),
+      });
+      rules.push({
+        name: 'ApiRatePerIp',
+        priority: 1,
+        action,
+        statement: rateLimit(waf.apiRequestsPer5MinPerIp, {
+          andStatement: {
+            statements: [isApi, { notStatement: { statement: isVenue } }],
+          },
+        }),
+        visibilityConfig: visibility('api-rate-ip'),
+      });
+    } else {
+      rules.push({
+        name: 'ApiRatePerIp',
+        priority: 1,
+        action,
+        statement: rateLimit(waf.apiRequestsPer5MinPerIp, isApi),
+        visibilityConfig: visibility('api-rate-ip'),
+      });
+    }
+
+    return new wafv2.CfnWebACL(this, 'WebAcl', {
+      name: prefix,
+      description: 'Per-IP flood protection for /api (per-user limits are in the backend)',
+      scope: 'CLOUDFRONT',
+      defaultAction: { allow: {} },
+      rules,
+      visibilityConfig: visibility('web-acl'),
+    });
   }
 }
