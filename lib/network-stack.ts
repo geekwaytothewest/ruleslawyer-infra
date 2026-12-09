@@ -4,6 +4,7 @@ import * as cloudfront from 'aws-cdk-lib/aws-cloudfront';
 import * as origins from 'aws-cdk-lib/aws-cloudfront-origins';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import * as elbv2 from 'aws-cdk-lib/aws-elasticloadbalancingv2';
+import * as logs from 'aws-cdk-lib/aws-logs';
 import * as s3 from 'aws-cdk-lib/aws-s3';
 import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import * as wafv2 from 'aws-cdk-lib/aws-wafv2';
@@ -247,12 +248,42 @@ function handler(event) {
       },
     });
 
+    // Added to every response, from S3 or the ALB. The CSP only covers framing,
+    // <base> and plugins: a script-src policy needs per-request nonces from the
+    // Next.js app, so it belongs there. It also doesn't replace a CSP the
+    // origin sends.
+    const securityHeaders = new cloudfront.ResponseHeadersPolicy(this, 'SecurityHeaders', {
+      responseHeadersPolicyName: `${orgName}-${envName}-security-headers`,
+      comment: 'HSTS, nosniff, framing, referrer policy and a minimal CSP',
+      securityHeadersBehavior: {
+        strictTransportSecurity: {
+          accessControlMaxAge: cdk.Duration.days(365),
+          includeSubdomains: false,
+          override: true,
+        },
+        contentTypeOptions: { override: true },
+        frameOptions: {
+          frameOption: cloudfront.HeadersFrameOption.SAMEORIGIN,
+          override: true,
+        },
+        referrerPolicy: {
+          referrerPolicy: cloudfront.HeadersReferrerPolicy.STRICT_ORIGIN_WHEN_CROSS_ORIGIN,
+          override: true,
+        },
+        contentSecurityPolicy: {
+          contentSecurityPolicy: "frame-ancestors 'self'; base-uri 'self'; object-src 'none'",
+          override: false,
+        },
+      },
+    });
+
     const albBehavior: cloudfront.BehaviorOptions = {
       origin: albOrigin,
       viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
       allowedMethods: cloudfront.AllowedMethods.ALLOW_ALL,
       cachePolicy: cloudfront.CachePolicy.CACHING_DISABLED,
       originRequestPolicy: cloudfront.OriginRequestPolicy.ALL_VIEWER,
+      responseHeadersPolicy: securityHeaders,
     };
 
     const spaBehavior = (): cloudfront.BehaviorOptions => ({
@@ -260,6 +291,7 @@ function handler(event) {
       viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
       allowedMethods: cloudfront.AllowedMethods.ALLOW_GET_HEAD,
       cachePolicy: cloudfront.CachePolicy.CACHING_OPTIMIZED,
+      responseHeadersPolicy: securityHeaders,
       functionAssociations: [{
         function: spaFallback,
         eventType: cloudfront.FunctionEventType.VIEWER_REQUEST,
@@ -267,7 +299,7 @@ function handler(event) {
     });
 
     const webAcl = config.waf
-      ? this.createApiRateLimitAcl(envName, config.waf)
+      ? this.createWebAcl(envName, config.waf)
       : undefined;
 
     this.distribution = new cloudfront.Distribution(this, 'Distribution', {
@@ -311,17 +343,30 @@ function handler(event) {
   }
 
   /**
-   * WAF web ACL with per-IP rate limits on /api/*, attached to CloudFront.
-   * See `EnvConfig.waf` for why these are flood guards only: per-user limits
-   * live in the backend. A CLOUDFRONT-scoped ACL must be created in us-east-1,
-   * where this stack already is (the ACM cert above has the same requirement).
+   * WAF web ACL attached to CloudFront: per-IP rate limits on /api/*, plus the
+   * AWS managed rule groups when `waf.managedRulesAction` is set. See
+   * `EnvConfig.waf` for why the rate limits are flood guards only: per-user
+   * limits live in the backend. A CLOUDFRONT-scoped ACL must be created in
+   * us-east-1, where this stack already is (the ACM cert above has the same
+   * requirement).
    */
-  private createApiRateLimitAcl(
+  private createWebAcl(
     envName: EnvName,
     waf: NonNullable<EnvConfig['waf']>,
   ): wafv2.CfnWebACL {
     const prefix = `${orgName}-${envName}`;
-    const action = waf.action === 'block' ? { block: {} } : { count: {} };
+    // Over the limit, a request gets a 429 shaped like the backend's own
+    // throttle response, not WAF's plain 403, which the app also uses for
+    // "not allowed".
+    const rateLimitedBodyKey = 'rate-limited';
+    const action: wafv2.CfnWebACL.RuleActionProperty =
+      waf.action === 'block'
+        ? {
+            block: {
+              customResponse: { responseCode: 429, customResponseBodyKey: rateLimitedBodyKey },
+            },
+          }
+        : { count: {} };
     const visibility = (metricName: string) => ({
       cloudWatchMetricsEnabled: true,
       sampledRequestsEnabled: true,
@@ -398,13 +443,101 @@ function handler(event) {
       });
     }
 
-    return new wafv2.CfnWebACL(this, 'WebAcl', {
+    if (waf.managedRulesAction) {
+      // A rule group takes an override action, not an action: `none` keeps
+      // each rule's own (block), `count` downgrades them all to count.
+      const overrideAction =
+        waf.managedRulesAction === 'block' ? { none: {} } : { count: {} };
+      const managedGroup = (
+        name: string,
+        priority: number,
+        metricName: string,
+        ruleActionOverrides?: wafv2.CfnWebACL.RuleActionOverrideProperty[],
+      ): wafv2.CfnWebACL.RuleProperty => ({
+        name,
+        priority,
+        overrideAction,
+        statement: {
+          managedRuleGroupStatement: { vendorName: 'AWS', name, ruleActionOverrides },
+        },
+        visibilityConfig: visibility(metricName),
+      });
+
+      rules.push(
+        managedGroup('AWSManagedRulesAmazonIpReputationList', 10, 'aws-ip-reputation'),
+        managedGroup('AWSManagedRulesKnownBadInputsRuleSet', 11, 'aws-known-bad-inputs'),
+        // CSV imports and convention logos are bigger than this group's 8 KB
+        // body limit, so that one rule only ever counts.
+        managedGroup('AWSManagedRulesCommonRuleSet', 12, 'aws-common', [
+          { name: 'SizeRestrictions_BODY', actionToUse: { count: {} } },
+        ]),
+      );
+    }
+
+    const webAcl = new wafv2.CfnWebACL(this, 'WebAcl', {
       name: prefix,
-      description: 'Per-IP flood protection for /api. Per-user limits are in the backend.',
+      description:
+        'Per-IP flood protection for /api and AWS managed rules. Per-user limits are in the backend.',
       scope: 'CLOUDFRONT',
       defaultAction: { allow: {} },
       rules,
+      customResponseBodies:
+        waf.action === 'block'
+          ? {
+              [rateLimitedBodyKey]: {
+                contentType: 'APPLICATION_JSON',
+                content: JSON.stringify({ statusCode: 429, message: 'Too Many Requests' }),
+              },
+            }
+          : undefined,
       visibilityConfig: visibility('web-acl'),
     });
+
+    // Every request a rule matched, counted or blocked, so false positives can
+    // be found before rules move to 'block'. Requests no rule matched aren't
+    // logged. The Authorization and Cookie headers carry session tokens, so
+    // they're redacted.
+    const wafLogGroup = new logs.LogGroup(this, 'WafLogGroup', {
+      // WAF only delivers to log groups whose name starts with aws-waf-logs-.
+      logGroupName: `aws-waf-logs-${prefix}`,
+      retention: logs.RetentionDays.THREE_MONTHS,
+      removalPolicy: cdk.RemovalPolicy.RETAIN,
+    });
+
+    new wafv2.CfnLoggingConfiguration(this, 'WebAclLogging', {
+      resourceArn: webAcl.attrArn,
+      // Built by hand: WAF rejects the `:*` suffix LogGroup.logGroupArn carries.
+      logDestinationConfigs: [
+        this.formatArn({
+          service: 'logs',
+          resource: 'log-group',
+          resourceName: wafLogGroup.logGroupName,
+          arnFormat: cdk.ArnFormat.COLON_RESOURCE_NAME,
+        }),
+      ],
+      redactedFields: [
+        { singleHeader: { Name: 'authorization' } },
+        { singleHeader: { Name: 'cookie' } },
+      ],
+      // Passed to CloudFormation as-is, hence the PascalCase keys.
+      // EXCLUDED_AS_COUNT covers single rules set to count inside a managed
+      // group (SizeRestrictions_BODY), which a COUNT condition misses.
+      loggingFilter: {
+        DefaultBehavior: 'DROP',
+        Filters: [
+          {
+            Behavior: 'KEEP',
+            Requirement: 'MEETS_ANY',
+            Conditions: [
+              { ActionCondition: { Action: 'BLOCK' } },
+              { ActionCondition: { Action: 'COUNT' } },
+              { ActionCondition: { Action: 'EXCLUDED_AS_COUNT' } },
+            ],
+          },
+        ],
+      },
+    });
+
+    return webAcl;
   }
 }
