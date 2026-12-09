@@ -12,6 +12,25 @@ import { Construct } from 'constructs';
 import { EnvConfig, EnvName, orgName } from './config';
 import { ORIGIN_VERIFY_HEADER } from './network-stack';
 
+/**
+ * Serializes `backend.m2mClients` into the backend's M2M_CLIENT_USERS format
+ * ("<clientId>=<email>,..."). Throws at synth on a value that would split
+ * wrongly: the backend skips malformed entries, which would quietly lock a
+ * client out.
+ */
+function m2mClientUsers(clients: EnvConfig['backend']['m2mClients']): string {
+  return (clients ?? [])
+    .map(({ clientId, email }) => {
+      if (!clientId || !email || /[,=]/.test(clientId + email)) {
+        throw new Error(
+          `backend.m2mClients: invalid entry for client "${clientId}"`,
+        );
+      }
+      return `${clientId}=${email}`;
+    })
+    .join(',');
+}
+
 interface ServicesStackProps extends cdk.StackProps {
   envName: EnvName;
   config: EnvConfig;
@@ -466,6 +485,7 @@ backendSecrets['BOARDGAMEGEEK_API_TOKEN'] =
         LIBRARIAN_CLIENT_ORIGIN: config.backend.origins.librarian,
         PLAY_AND_WIN_CLIENT_ORIGIN: config.backend.origins.playAndWin,
         RULESLAWYER_FRONTEND_ORIGIN: config.backend.origins.ruleslawyerFrontend,
+        M2M_CLIENT_USERS: m2mClientUsers(config.backend.m2mClients),
       },
       secrets: backendSecrets,
       logGroup: '/ecs/ruleslawyer-backend',
