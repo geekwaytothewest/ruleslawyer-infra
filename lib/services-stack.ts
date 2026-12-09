@@ -10,6 +10,7 @@ import * as s3 from 'aws-cdk-lib/aws-s3';
 import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import { Construct } from 'constructs';
 import { EnvConfig, EnvName, orgName } from './config';
+import { ORIGIN_VERIFY_HEADER } from './network-stack';
 
 interface ServicesStackProps extends cdk.StackProps {
   envName: EnvName;
@@ -22,13 +23,25 @@ interface ServicesStackProps extends cdk.StackProps {
   spaBucket: s3.IBucket;
   /** CloudFront distribution — the deploy role gets invalidation rights */
   distribution: cloudfront.IDistribution;
+  /** Value CloudFront sends in ORIGIN_VERIFY_HEADER; every listener rule requires it */
+  originVerifySecret: secretsmanager.ISecret;
 }
 
 export class ServicesStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props: ServicesStackProps) {
     super(scope, id, props);
 
-    const { envName, config, vpc, ecsSg, httpsListener, dbSecret, spaBucket, distribution } = props;
+    const {
+      envName,
+      config,
+      vpc,
+      ecsSg,
+      httpsListener,
+      dbSecret,
+      spaBucket,
+      distribution,
+      originVerifySecret,
+    } = props;
 
     // ECS cluster name — same `${orgName}-${envName}` convention as the other
     // resource names (and the stack ids in bin/). Used for the cluster itself
@@ -393,7 +406,14 @@ export class ServicesStack extends cdk.Stack {
       new elbv2.ApplicationListenerRule(this, `${opts.id}Rule`, {
         listener: httpsListener,
         priority: opts.priority,
-        conditions: [elbv2.ListenerCondition.pathPatterns(opts.pathPatterns)],
+        conditions: [
+          elbv2.ListenerCondition.pathPatterns(opts.pathPatterns),
+          // Only requests from our CloudFront distribution (see network-stack
+          // originVerifySecret); anything else falls to the listener's 503.
+          elbv2.ListenerCondition.httpHeader(ORIGIN_VERIFY_HEADER, [
+            originVerifySecret.secretValue.unsafeUnwrap(),
+          ]),
+        ],
         action: elbv2.ListenerAction.forward([targetGroup]),
       });
 
@@ -435,6 +455,11 @@ backendSecrets['BOARDGAMEGEEK_API_TOKEN'] =
       autoScaling: config.backend.autoScaling,
       environment: {
         FASTIFY_PORT: '8080',
+        // CloudFront → ALB → task: trust those two hops for X-Forwarded-For so
+        // req.ip is the real client. This relies on the ALB accepting only
+        // CloudFront (network-stack albSg); a direct path would let a client
+        // put any IP it likes into one trusted XFF hop.
+        TRUST_PROXY_HOPS: '2',
         AUTH0_AUDIENCE: config.auth0.audience,
         AUTH0_ISSUER_URL: `https://${config.auth0.domain}/`,
         ADMIN_CLIENT_ORIGIN: config.backend.origins.admin,
