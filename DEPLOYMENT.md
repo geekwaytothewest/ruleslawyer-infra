@@ -195,12 +195,16 @@ CDK created three secrets with placeholder/generated values to fill in now:
   connection string (Prisma reads `DATABASE_URL`, provider `postgresql`):
 
   ```
-  postgresql://geekway:<password>@<rds-endpoint>:5432/geekway?schema=public
+  postgresql://geekway:<password>@<rds-endpoint>:5432/geekway?schema=public&sslmode=verify-full
   ```
 
   where user and database name are both `geekway` (set in `data-stack.ts`), the port
   is 5432, `<rds-endpoint>` is the same host you put in `POSTGRES_HOST`, and
   `<password>` is the RDS master password (URL-encode any special characters in it).
+  The database rejects unencrypted connections, and `sslmode=verify-full` makes the
+  backend check the server's certificate (the image trusts Amazon's RDS certificate
+  authorities). That check includes the hostname, so `<rds-endpoint>` must be the
+  RDS endpoint name, not an IP address or a custom DNS name.
   The backend reads all four keys
   (`POSTGRES_HOST`/`POSTGRES_USER`/`POSTGRES_PASSWORD`/`DATABASE_URL`).
 - `ruleslawyer-bgg-<env>-secret` — CDK always creates this with a placeholder

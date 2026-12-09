@@ -6,8 +6,8 @@ AWS CDK (TypeScript) infrastructure for the Geekway to the West Rules Lawyer sys
 
 | Stack                  | Resources                                                              |
 | ---------------------- | ---------------------------------------------------------------------- |
-| `geekway-{env}-network`| VPC, subnets, security groups, ALB, ACM cert (manual DNS validation), S3 SPA bucket + CloudFront distribution |
-| `geekway-{env}-data`   | RDS Postgres 14, Secrets Manager secret references                     |
+| `geekway-{env}-network`| VPC, subnets, security groups, ALB, ACM cert (manual DNS validation), S3 SPA bucket + CloudFront distribution with a security-headers policy, WAF (prod) |
+| `geekway-{env}-data`   | RDS Postgres 17 (rejects unencrypted connections), Secrets Manager secret references |
 | `geekway-{env}-services`| ECR repos x2, ECS cluster, 2 Fargate services (backend, frontend), GitHub OIDC deploy role |
 
 CloudFront is the public front door: the legacy SPAs, each served entirely under
@@ -92,7 +92,7 @@ first deploy." Both env blocks set no ARNs, so the first `cdk deploy` creates
 
 | Secret | Created as | Populate after deploy |
 | ------ | ---------- | --------------------- |
-| `geekway-nonprod-db-credentials` | `POSTGRES_USER` + generated `POSTGRES_PASSWORD`, empty `POSTGRES_HOST`/`DATABASE_URL` | Set `POSTGRES_HOST` and `DATABASE_URL` to point at the new RDS endpoint |
+| `geekway-nonprod-db-credentials` | `POSTGRES_USER` + generated `POSTGRES_PASSWORD`, empty `POSTGRES_HOST`/`DATABASE_URL` | Set `POSTGRES_HOST` and `DATABASE_URL` to point at the new RDS endpoint. `DATABASE_URL` needs `sslmode=verify-full` (format in [DEPLOYMENT.md](DEPLOYMENT.md)) |
 | `ruleslawyer-frontend-nonprod-secrets` | generated `AUTH_SECRET`, empty `AUTH0_CLIENT_SECRET` | Put the nonprod frontend's Auth0 client secret |
 
 (Each SPA's Auth0 client ID is baked in at build time by the frontends CI via the
@@ -160,6 +160,7 @@ No static keys — there are no `ACCESS_KEY_ID` / `SECRET_ACCESS_KEY` secrets.
 - **Routing (CloudFront):** `/legacy/admin`, `/legacy/librarian`, `/legacy/playandwin` (each as the bare prefix and `/*` sub-paths, covering assets and the convention path `/legacy/<app>/org/*/con/*`) → S3 (static SPA bundles); `/api*` → backend (8080) via the ALB; the default behavior (apex `/` and everything else, e.g. `/_next/*`) → the ALB, where the dashboard's `/*` rule serves the **ruleslawyer-frontend** (3000). The dashboard is the catch-all, so the `/legacy/<app>` prefixes are explicitly carved out to S3. A `geekway-{env}-spa-fallback` CloudFront Function rewrites any extensionless navigation under `/legacy/<app>/` to that app's `/legacy/<app>/index.html`; requests carrying a file extension pass through to the real S3 object.
 - **Dashboard → legacy SPA links:** The Next.js dashboard isn't a full replacement yet, so it links out to the legacy SPAs for the gaps. Those targets are set on its ECS task as `LEGACY_ADMIN_URL` / `LEGACY_LIBRARIAN_URL` / `LEGACY_PLAY_PRIZE_ENTRY_URL` from `config.ts` (`ruleslawyerFrontend.legacy*Url`), pointing at the CloudFront `/legacy/admin`, `/legacy/librarian`, `/legacy/playandwin` paths.
 - **Frontend SPA env vars at runtime vs build time:** The webpack SPAs bake the API **origin** (`API_HOST`) and auth config at build time. The convention-specific `org/{id}/con/{id}` path is **not** baked — it's read from the page URL at runtime, so one build serves every convention (no per-convention rebuild). Changing the origin or auth config still means a rebuild + re-sync to S3.
+- **WAF (prod only, `waf` in `config.ts`):** per-IP rate limits on `/api/` requests, with a higher limit for the venue's IPs (`waf.venueCidrs`), plus AWS managed rule groups (`waf.managedRulesAction`). In `count` mode a rule only records matches; in `block` mode over-limit requests get a 429. Matched requests are logged to the `aws-waf-logs-geekway-prod` CloudWatch log group with the Authorization and Cookie headers redacted. Logged paths can include attendee registration codes, so treat the group as sensitive. Before a convention, add the venue's public IPs, check the logs for false positives, then set `waf.action` to `'block'`. Per-user limits are enforced separately in the backend.
 
 ## Multiple conventions
 
