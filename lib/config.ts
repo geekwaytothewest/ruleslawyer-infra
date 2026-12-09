@@ -289,7 +289,7 @@ export const envConfig: Record<EnvName, EnvConfig> = {
       m2mClients: [
         // TODO: the picker's own Auth0 client ID (AUTH0_CLIENT_ID in its env
         // file), not the frontend's. Synth fails while this is empty.
-        { clientId: '', email: 'pnwpicker@geekway.com' },
+        { clientId: 'E6PJhdNknPqcVouOfHZ2F2JzTm7LU4z5', email: 'pnwpicker@geekway.com' },
       ],
     },
     ruleslawyerFrontend: {
