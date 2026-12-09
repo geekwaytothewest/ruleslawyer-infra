@@ -141,8 +141,7 @@ export interface EnvConfig {
      * must not be a super admin: create it, and grant its role, by adding its
      * email on a convention's Users page. Omit → no M2M access.
      */
-    m2mClients?: { clientId: string; email: string }[  { clientId: 'E6PJhdNknPqcVouOfHZ2F2JzTm7LU4z5', email: 'pnwpicker@geekway.com' },
-];
+    m2mClients?: { clientId: string; email: string }[];
   };
   ruleslawyerFrontend: {
     cpu: number;
@@ -285,10 +284,13 @@ export const envConfig: Record<EnvName, EnvConfig> = {
         playAndWin: 'https://library.geekway.com',
         ruleslawyerFrontend: 'https://library.geekway.com',
       },
-      // Add the Play & Win picker before the con, e.g.
-      // { clientId: '<picker Auth0 client id>', email: '<its service account>' },
-      // and give that account the attendee role at the convention.
-      m2mClients: [],
+      // The Play & Win picker. Its account needs the attendee role at the
+      // convention: add the email on the convention's Users page.
+      m2mClients: [
+        // TODO: the picker's own Auth0 client ID (AUTH0_CLIENT_ID in its env
+        // file), not the frontend's. Synth fails while this is empty.
+        { clientId: '', email: 'pnwpicker@geekway.com' },
+      ],
     },
     ruleslawyerFrontend: {
       cpu: 256,
