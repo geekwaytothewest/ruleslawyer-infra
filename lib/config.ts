@@ -134,6 +134,15 @@ export interface EnvConfig {
       playAndWin: string;
       ruleslawyerFrontend: string;
     };
+    /**
+     * Auth0 machine-to-machine clients the backend accepts, each with the
+     * email of the account it acts as (backend `M2M_CLIENT_USERS`). Tokens
+     * from any other client get a 401. The account must already exist and
+     * must not be a super admin: create it, and grant its role, by adding its
+     * email on a convention's Users page. Omit → no M2M access.
+     */
+    m2mClients?: { clientId: string; email: string }[  { clientId: 'E6PJhdNknPqcVouOfHZ2F2JzTm7LU4z5', email: 'pnwpicker@geekway.com' },
+];
   };
   ruleslawyerFrontend: {
     cpu: number;
@@ -276,6 +285,10 @@ export const envConfig: Record<EnvName, EnvConfig> = {
         playAndWin: 'https://library.geekway.com',
         ruleslawyerFrontend: 'https://library.geekway.com',
       },
+      // Add the Play & Win picker before the con, e.g.
+      // { clientId: '<picker Auth0 client id>', email: '<its service account>' },
+      // and give that account the attendee role at the convention.
+      m2mClients: [],
     },
     ruleslawyerFrontend: {
       cpu: 256,
