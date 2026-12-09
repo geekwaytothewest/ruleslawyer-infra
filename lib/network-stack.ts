@@ -359,7 +359,7 @@ function handler(event) {
       }
       const venueIps = new wafv2.CfnIPSet(this, 'VenueIpSet', {
         name: `${prefix}-venue`,
-        description: 'Convention venue public IPs (higher API rate limit)',
+        description: 'Convention venue public IPs, given a higher API rate limit',
         scope: 'CLOUDFRONT',
         ipAddressVersion: 'IPV4',
         addresses: venueCidrs,
@@ -400,7 +400,7 @@ function handler(event) {
 
     return new wafv2.CfnWebACL(this, 'WebAcl', {
       name: prefix,
-      description: 'Per-IP flood protection for /api (per-user limits are in the backend)',
+      description: 'Per-IP flood protection for /api. Per-user limits are in the backend.',
       scope: 'CLOUDFRONT',
       defaultAction: { allow: {} },
       rules,
