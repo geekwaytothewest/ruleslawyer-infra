@@ -44,6 +44,11 @@ interface ServicesStackProps extends cdk.StackProps {
   distribution: cloudfront.IDistribution;
   /** Value CloudFront sends in ORIGIN_VERIFY_HEADER; every listener rule requires it */
   originVerifySecret: secretsmanager.ISecret;
+  /**
+   * Value the frontend sends in FRONTEND_SERVER_HEADER to skip the WAF per-IP
+   * limit (see network-stack). Absent when the env has no WAF.
+   */
+  frontendServerSecret?: secretsmanager.ISecret;
 }
 
 export class ServicesStack extends cdk.Stack {
@@ -60,6 +65,7 @@ export class ServicesStack extends cdk.Stack {
       spaBucket,
       distribution,
       originVerifySecret,
+      frontendServerSecret,
     } = props;
 
     // ECS cluster name — same `${orgName}-${envName}` convention as the other
@@ -531,6 +537,13 @@ backendSecrets['BOARDGAMEGEEK_API_TOKEN'] =
     frontendSecretEnv['AUTH0_SECRET'] = ecs.Secret.fromSecretsManager(feSec, 'AUTH_SECRET');
     frontendSecretEnv['AUTH0_CLIENT_SECRET'] =
       ecs.Secret.fromSecretsManager(feSec, 'AUTH0_CLIENT_SECRET');
+    // Sent by backendFetch so the WAF's per-IP limit skips server-side fetches,
+    // which all leave from this task's one IP. Server-only: a NEXT_PUBLIC_
+    // name would put it in the browser bundle.
+    if (frontendServerSecret) {
+      frontendSecretEnv['FRONTEND_SERVER_TOKEN'] =
+        ecs.Secret.fromSecretsManager(frontendServerSecret);
+    }
 
     makeService({
       id: 'RuleslawyerFrontend',

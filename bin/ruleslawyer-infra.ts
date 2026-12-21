@@ -33,6 +33,7 @@ new ServicesStack(app, id('services'), {
   spaBucket: network.spaBucket,
   distribution: network.distribution,
   originVerifySecret: network.originVerifySecret,
+  frontendServerSecret: network.frontendServerSecret,
 });
 
 app.synth();

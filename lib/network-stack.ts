@@ -15,6 +15,13 @@ import { EnvConfig, EnvName, orgName } from './config';
 export const ORIGIN_VERIFY_HEADER = 'X-Origin-Verify';
 
 /**
+ * Header the dashboard's server-side fetches (ruleslawyer-frontend
+ * utilities/backendFetch.ts) send, so the WAF's per-IP API limit skips them.
+ * The frontend must send the same name.
+ */
+export const FRONTEND_SERVER_HEADER = 'X-Frontend-Server-Token';
+
+/**
  * AWS-managed prefix list `com.amazonaws.global.cloudfront.origin-facing`. Its
  * ID differs per region, so it's looked up here rather than with
  * ec2.PrefixList.fromLookup, which would need AWS credentials at synth time.
@@ -51,6 +58,11 @@ export class NetworkStack extends cdk.Stack {
   readonly distribution: cloudfront.Distribution;
   /** Value CloudFront sends in ORIGIN_VERIFY_HEADER; the ALB's listener rules require it */
   readonly originVerifySecret: secretsmanager.Secret;
+  /**
+   * Value the frontend sends in FRONTEND_SERVER_HEADER to skip the WAF's
+   * per-IP API limit. Only exists when `config.waf` is set.
+   */
+  readonly frontendServerSecret?: secretsmanager.Secret;
 
   constructor(scope: Construct, id: string, props: NetworkStackProps) {
     super(scope, id, props);
@@ -298,9 +310,33 @@ function handler(event) {
       }],
     });
 
-    const webAcl = config.waf
-      ? this.createWebAcl(envName, config.waf)
-      : undefined;
+    // The dashboard's server components call the public API URL, so every
+    // user's server-side request reaches CloudFront from the frontend ECS
+    // task's one public IP (no NAT; it changes on each deploy, so it can't be
+    // allowlisted). The frontend sends this secret in FRONTEND_SERVER_HEADER
+    // and ApiRatePerIp skips requests that carry it. Those requests still hold
+    // the user's own token, so the backend's per-user limits apply to them.
+    //
+    // The value is in the WAF rule and the secret, so anyone with access to
+    // this AWS account can read it. A leaked value only lets its holder skip
+    // the per-IP limit: they still need a login, and still get per-user limits.
+    //
+    // Each side reads the value at a different time. WAF reads it when
+    // CloudFormation next updates the web ACL; ECS reads it when a frontend
+    // task starts. If they differ, nothing breaks: the frontend's requests
+    // count against ApiRatePerIp again, which in 'block' mode can mean 429s
+    // under load. So rotate outside a convention: put a new value in Secrets
+    // Manager, deploy the network stack with any change to the web ACL so it
+    // re-reads it, then force a new deployment of the frontend service.
+    let webAcl: wafv2.CfnWebACL | undefined;
+    if (config.waf) {
+      this.frontendServerSecret = new secretsmanager.Secret(this, 'FrontendServerSecret', {
+        secretName: `${orgName}-${envName}-frontend-server`,
+        description: `Header value the frontend's server-side fetches send to skip the WAF per-IP limit (${FRONTEND_SERVER_HEADER})`,
+        generateSecretString: { excludePunctuation: true, passwordLength: 48 },
+      });
+      webAcl = this.createWebAcl(envName, config.waf, this.frontendServerSecret);
+    }
 
     this.distribution = new cloudfront.Distribution(this, 'Distribution', {
       comment: `${orgName}-${envName} front door`,
@@ -346,13 +382,15 @@ function handler(event) {
    * WAF web ACL attached to CloudFront: per-IP rate limits on /api/*, plus the
    * AWS managed rule groups when `waf.managedRulesAction` is set. See
    * `EnvConfig.waf` for why the rate limits are flood guards only: per-user
-   * limits live in the backend. A CLOUDFRONT-scoped ACL must be created in
-   * us-east-1, where this stack already is (the ACM cert above has the same
-   * requirement).
+   * limits live in the backend. Requests carrying `frontendServerSecret` in
+   * FRONTEND_SERVER_HEADER skip the general per-IP limit. A CLOUDFRONT-scoped
+   * ACL must be created in us-east-1, where this stack already is (the ACM
+   * cert above has the same requirement).
    */
   private createWebAcl(
     envName: EnvName,
     waf: NonNullable<EnvConfig['waf']>,
+    frontendServerSecret: secretsmanager.ISecret,
   ): wafv2.CfnWebACL {
     const prefix = `${orgName}-${envName}`;
     // Over the limit, a request gets a 429 shaped like the backend's own
@@ -379,6 +417,20 @@ function handler(event) {
         positionalConstraint: 'STARTS_WITH',
         searchString: '/api/',
         textTransformations: [{ priority: 0, type: 'NONE' }],
+      },
+    };
+    const notFrontendServer: wafv2.CfnWebACL.StatementProperty = {
+      notStatement: {
+        statement: {
+          byteMatchStatement: {
+            // Passed to CloudFormation as-is, hence the PascalCase key. WAF
+            // matches header names case-insensitively.
+            fieldToMatch: { singleHeader: { Name: FRONTEND_SERVER_HEADER.toLowerCase() } },
+            positionalConstraint: 'EXACTLY',
+            searchString: frontendServerSecret.secretValue.unsafeUnwrap(),
+            textTransformations: [{ priority: 0, type: 'NONE' }],
+          },
+        },
       },
     };
     const rateLimit = (
@@ -428,7 +480,7 @@ function handler(event) {
         action,
         statement: rateLimit(waf.apiRequestsPer5MinPerIp, {
           andStatement: {
-            statements: [isApi, { notStatement: { statement: isVenue } }],
+            statements: [isApi, notFrontendServer, { notStatement: { statement: isVenue } }],
           },
         }),
         visibilityConfig: visibility('api-rate-ip'),
@@ -438,7 +490,9 @@ function handler(event) {
         name: 'ApiRatePerIp',
         priority: 1,
         action,
-        statement: rateLimit(waf.apiRequestsPer5MinPerIp, isApi),
+        statement: rateLimit(waf.apiRequestsPer5MinPerIp, {
+          andStatement: { statements: [isApi, notFrontendServer] },
+        }),
         visibilityConfig: visibility('api-rate-ip'),
       });
     }
@@ -495,8 +549,9 @@ function handler(event) {
 
     // Every request a rule matched, counted or blocked, so false positives can
     // be found before rules move to 'block'. Requests no rule matched aren't
-    // logged. The Authorization and Cookie headers carry session tokens, so
-    // they're redacted.
+    // logged. The Authorization and Cookie headers carry session tokens, and
+    // FRONTEND_SERVER_HEADER carries the limit-bypass secret, so they're
+    // redacted.
     const wafLogGroup = new logs.LogGroup(this, 'WafLogGroup', {
       // WAF only delivers to log groups whose name starts with aws-waf-logs-.
       logGroupName: `aws-waf-logs-${prefix}`,
@@ -518,6 +573,7 @@ function handler(event) {
       redactedFields: [
         { singleHeader: { Name: 'authorization' } },
         { singleHeader: { Name: 'cookie' } },
+        { singleHeader: { Name: FRONTEND_SERVER_HEADER.toLowerCase() } },
       ],
       // Passed to CloudFormation as-is, hence the PascalCase keys.
       // EXCLUDED_AS_COUNT covers single rules set to count inside a managed
