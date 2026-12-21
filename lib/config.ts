@@ -84,9 +84,11 @@ export interface EnvConfig {
    * Per-user fairness is the backend's job (it rate-limits on the JWT user, see
    * ruleslawyer-backend src/guards/auth/rate-limit.ts). An IP can't stand for a
    * user here: at the convention most attendees share the venue wifi's one or
-   * few public IPs, and the dashboard's server-side calls (backendFetch) come
-   * from the frontend ECS tasks' IPs. So the per-IP limit must be far above
-   * anything one legitimate IP sends, and the venue gets its own, higher one.
+   * few public IPs. So the per-IP limit must be far above anything one
+   * legitimate IP sends, and the venue gets its own, higher one. The
+   * dashboard's server-side calls (backendFetch), which all come from the
+   * frontend ECS task's IP, skip the general per-IP limit by sending a secret
+   * header (see network-stack FRONTEND_SERVER_HEADER).
    */
   waf?: {
     /**
