@@ -77,6 +77,22 @@ export interface EnvConfig {
    */
   dbAllowedCidrs?: DbCidrAllow[];
   /**
+   * Origins other than the site itself that may put its pages in an iframe,
+   * added to the CloudFront CSP `frame-ancestors` after 'self'. Each entry is a
+   * CSP source expression: an exact origin ('https://app.example.com'), a
+   * wildcard subdomain ('https://*.example.com') or a scheme an app's webview
+   * uses ('capacitor:'). Omit or leave empty → same-origin framing only.
+   *
+   * When it's non-empty, CloudFront stops sending X-Frame-Options: that header
+   * can't name another origin, and a browser that sees both obeys the CSP.
+   *
+   * A cross-site frame doesn't get the dashboard's login: the Auth0 session
+   * cookie is SameSite=Lax, which browsers don't send to a frame under a
+   * different registrable domain, and Auth0's login page refuses to be framed.
+   * Pages under another *.geekway.com host are same-site, so they keep it.
+   */
+  frameAncestors?: string[];
+  /**
    * AWS WAF on the CloudFront distribution: a per-IP rate limit on /api/*,
    * meant only to stop floods. Omit → no WAF (no WAF cost: ~$5/mo for the ACL,
    * $1/mo per rule, $0.60 per million requests).
@@ -270,6 +286,12 @@ export const envConfig: Record<EnvName, EnvConfig> = {
       { cidr: '150.195.142.146/32', description: 'Jeff' },
       { cidr: '76.16.185.30/32', description: 'Mattie Duplex' },
       { cidr: '24.52.164.175/32', description: 'Weef House' }
+    ],
+    // Meeple Meet embeds the site in an iframe.
+    frameAncestors: [
+      'https://app.meeplemeet.app',
+      'https://meeple-meet-pwa-prod.web.app',
+      'https://meeple-meet-pwa-dev.web.app',
     ],
     // Starts in 'count': check the WAF metrics / sampled requests for the peak
     // per-IP rate (especially from the venue at the con) before switching to

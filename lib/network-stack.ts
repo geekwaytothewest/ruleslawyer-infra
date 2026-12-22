@@ -264,6 +264,17 @@ function handler(event) {
     // <base> and plugins: a script-src policy needs per-request nonces from the
     // Next.js app, so it belongs there. It also doesn't replace a CSP the
     // origin sends.
+    //
+    // Framing by other origins comes from config.frameAncestors. With any set,
+    // X-Frame-Options is left out: it only knows DENY and SAMEORIGIN, and the
+    // CSP covers the same ground.
+    const frameAncestors = config.frameAncestors ?? [];
+    for (const source of frameAncestors) {
+      // A space or ; would end the directive early and smuggle in another one.
+      if (!source || /[\s;,]/.test(source)) {
+        throw new Error(`frameAncestors entry ${JSON.stringify(source)} must be one CSP source expression`);
+      }
+    }
     const securityHeaders = new cloudfront.ResponseHeadersPolicy(this, 'SecurityHeaders', {
       responseHeadersPolicyName: `${orgName}-${envName}-security-headers`,
       comment: 'HSTS, nosniff, framing, referrer policy and a minimal CSP',
@@ -274,16 +285,16 @@ function handler(event) {
           override: true,
         },
         contentTypeOptions: { override: true },
-        frameOptions: {
-          frameOption: cloudfront.HeadersFrameOption.SAMEORIGIN,
-          override: true,
-        },
+        frameOptions: frameAncestors.length === 0
+          ? { frameOption: cloudfront.HeadersFrameOption.SAMEORIGIN, override: true }
+          : undefined,
         referrerPolicy: {
           referrerPolicy: cloudfront.HeadersReferrerPolicy.STRICT_ORIGIN_WHEN_CROSS_ORIGIN,
           override: true,
         },
         contentSecurityPolicy: {
-          contentSecurityPolicy: "frame-ancestors 'self'; base-uri 'self'; object-src 'none'",
+          contentSecurityPolicy:
+            `frame-ancestors ${["'self'", ...frameAncestors].join(' ')}; base-uri 'self'; object-src 'none'`,
           override: false,
         },
       },
