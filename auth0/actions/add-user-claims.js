@@ -14,9 +14,12 @@ exports.onExecutePostLogin = async (event, api) => {
   // The backend identifies users by email alone, so an unverified email would
   // let someone sign up as another person's address and inherit their account,
   // permissions and badges. Refuse to issue a token until it's verified.
+  // The frontend looks for the `email_not_verified` prefix to show its
+  // /verify-email page (ruleslawyer-frontend/lib/auth-callback.ts); keep them in
+  // sync. The rest is for apps that show the message as is.
   if (!event.user.email || event.user.email_verified !== true) {
     api.access.deny(
-      'Please verify your email address before signing in. Check your inbox for the verification link.',
+      'email_not_verified: Please verify your email address before signing in. Check your inbox for the verification link.',
     );
     return;
   }
