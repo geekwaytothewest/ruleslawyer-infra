@@ -211,6 +211,12 @@ CDK created three secrets with placeholder/generated values to fill in now:
   `API_TOKEN` and wires it into the backend as `BOARDGAMEGEEK_API_TOKEN`. Set the
   real BoardGameGeek `API_TOKEN` value if the backend needs BGG (it's no longer an
   optional `config.ts` ARN; the secret and env var always exist).
+- `ruleslawyer-vapid-<env>-secret` — CDK always creates this with an empty
+  `PUBLIC_KEY`, which leaves push notifications off. To turn them on, run
+  `npx web-push generate-vapid-keys` in `ruleslawyer-backend` and set `PUBLIC_KEY`
+  and `PRIVATE_KEY` to the pair it prints. Use a different pair per environment, and
+  don't replace a pair that is in use: every attendee who had turned notifications
+  on would have to do it again.
 
 The SPAs' Auth0 client IDs are not secrets — each is baked in at build time by
 the frontends CI (`AUTH_CLIENT_ID` build arg), using the per-SPA client IDs from

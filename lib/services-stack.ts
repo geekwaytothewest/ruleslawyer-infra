@@ -474,6 +474,25 @@ const bggSecret = new secretsmanager.Secret(this, 'BggSecret', {
 backendSecrets['BOARDGAMEGEEK_API_TOKEN'] =
   ecs.Secret.fromSecretsManager(bggSecret, 'API_TOKEN');
 
+    // ── Web Push (VAPID) keys ─────────────────────────────────────────────
+    // Created with no public key, which leaves push notifications off. Set both
+    // keys in Secrets Manager after the first deploy (see DEPLOYMENT.md).
+    // Changing them later ends every subscription, so attendees would have to
+    // turn notifications on again.
+    const vapidSecret = new secretsmanager.Secret(this, 'VapidSecret', {
+      secretName: `ruleslawyer-vapid-${envName}-secret`,
+      description: 'Web Push VAPID keys -- set PUBLIC_KEY and PRIVATE_KEY post-deploy',
+      generateSecretString: {
+        secretStringTemplate: JSON.stringify({ PUBLIC_KEY: '' }),
+        generateStringKey: 'PRIVATE_KEY',
+        excludePunctuation: true,
+      },
+    });
+    backendSecrets['VAPID_PUBLIC_KEY'] =
+      ecs.Secret.fromSecretsManager(vapidSecret, 'PUBLIC_KEY');
+    backendSecrets['VAPID_PRIVATE_KEY'] =
+      ecs.Secret.fromSecretsManager(vapidSecret, 'PRIVATE_KEY');
+
     makeService({
       id: 'Backend',
       serviceName: 'ruleslawyer-backend',
@@ -495,6 +514,8 @@ backendSecrets['BOARDGAMEGEEK_API_TOKEN'] =
         LIBRARIAN_CLIENT_ORIGIN: config.backend.origins.librarian,
         PLAY_AND_WIN_CLIENT_ORIGIN: config.backend.origins.playAndWin,
         RULESLAWYER_FRONTEND_ORIGIN: config.backend.origins.ruleslawyerFrontend,
+        // Tells push services who is sending.
+        VAPID_SUBJECT: config.ruleslawyerFrontend.appBaseUrl,
         M2M_CLIENT_USERS: m2mClientUsers(config.backend.m2mClients),
       },
       secrets: backendSecrets,
