@@ -26,4 +26,6 @@ exports.onExecutePostLogin = async (event, api) => {
 
   api.accessToken.setCustomClaim('user_email', event.user.email);
   api.accessToken.setCustomClaim('user_name', event.user.name);
+  // Saved to User.username. Social sign-ins such as Google have none.
+  api.accessToken.setCustomClaim('user_username', event.user.username);
 };
