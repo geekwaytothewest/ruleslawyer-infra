@@ -363,6 +363,17 @@ dashboard landing page), `/api`, `/legacy/admin`, `/legacy/librarian`, `/legacy/
 convention-scoped SPA path such as `/legacy/admin/org/1/con/1` (should load the admin
 SPA, not 503).
 
+If the environment sets `alerts` in `config.ts` (prod does), deploy its
+monitoring stack too:
+
+```bash
+npx cdk deploy geekway-<env>-monitoring --context env=<env>
+```
+
+Then open the `geekway-<env>-alerts` topic in the SNS console (us-east-1), create
+an email subscription, and click the confirmation link in the email. No one is
+notified until a subscription is confirmed.
+
 ## After: day-to-day
 
 - Releases: build → push `:sha` + `:latest` → `update-service --force-new-deployment`
