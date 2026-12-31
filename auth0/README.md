@@ -2,7 +2,7 @@
 
 Auth0 Deploy CLI (`a0deploy`) representation of the tenant the Geekway apps
 authenticate against: the RulesLawyer API, the post-login Action that injects the
-`user_email` / `user_name` custom claims, and the five application clients
+`user_email` / `user_name` / `user_username` custom claims, and the five application clients
 (Next.js frontend, Swagger UI, and the three legacy SPAs).
 
 See [`ruleslawyer-backend/Documentation/AUTH0_TENANT_SETUP.md`](../../ruleslawyer-backend/Documentation/AUTH0_TENANT_SETUP.md)

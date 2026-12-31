@@ -144,7 +144,7 @@ completes.
 
 Auth0 is deployed separately from CDK, with the Auth0 Deploy CLI against the
 config in [`auth0/`](auth0/). It creates the API (audience), the post-login
-Action that injects the `user_email` / `user_name` claims the backend requires,
+Action that injects the `user_email` / `user_name` / `user_username` claims the backend requires,
 and the five application clients (Next.js frontend, Swagger, three SPAs). Full
 background is in
 [`ruleslawyer-backend/Documentation/AUTH0_TENANT_SETUP.md`](../ruleslawyer-backend/Documentation/AUTH0_TENANT_SETUP.md).
