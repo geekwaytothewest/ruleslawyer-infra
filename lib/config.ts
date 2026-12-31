@@ -93,8 +93,8 @@ export interface EnvConfig {
    */
   frameAncestors?: string[];
   /**
-   * AWS WAF on the CloudFront distribution: a per-IP rate limit on /api/*,
-   * meant only to stop floods. Omit → no WAF (no WAF cost: ~$5/mo for the ACL,
+   * AWS WAF on the CloudFront distribution: per-IP rate limits on /api/* and on
+   * the whole site, meant only to stop floods. Omit → no WAF (no WAF cost: ~$5/mo for the ACL,
    * $1/mo per rule, $0.60 per million requests).
    *
    * Per-user fairness is the backend's job (it rate-limits on the JWT user, see
@@ -103,7 +103,7 @@ export interface EnvConfig {
    * few public IPs. So the per-IP limit must be far above anything one
    * legitimate IP sends, and the venue gets its own, higher one. The
    * dashboard's server-side calls (backendFetch), which all come from the
-   * frontend ECS task's IP, skip the general per-IP limit by sending a secret
+   * frontend ECS task's IP, skip the general per-IP limits by sending a secret
    * header (see network-stack FRONTEND_SERVER_HEADER).
    */
   waf?: {
@@ -115,6 +115,12 @@ export interface EnvConfig {
     /** Max /api/* requests per IP per 5 minutes. */
     apiRequestsPer5MinPerIp: number;
     /**
+     * Max requests per IP per 5 minutes to any path, /api/* included, so set it
+     * above `apiRequestsPer5MinPerIp`. This is the only edge limit on the
+     * dashboard's own pages. Uses the same `action` as the API limits.
+     */
+    siteRequestsPer5MinPerIp: number;
+    /**
      * The convention venue's public NAT IP(s), same format as `dbAllowedCidrs`.
      * Get them from the venue's IT contact before the con, or from the WAF
      * sampled requests / ALB logs on day one. Leave empty outside the con.
@@ -122,6 +128,8 @@ export interface EnvConfig {
     venueCidrs?: DbCidrAllow[];
     /** Max /api/* requests per venue IP per 5 minutes. Needed if venueCidrs is non-empty. */
     venueApiRequestsPer5MinPerIp?: number;
+    /** Max requests per venue IP per 5 minutes to any path. Needed if venueCidrs is non-empty. */
+    venueSiteRequestsPer5MinPerIp?: number;
     /**
      * Adds the AWS managed rule groups (IP reputation, known bad inputs, common
      * exploits) across the whole site. Separate from `action` so the rate limits
@@ -129,6 +137,20 @@ export interface EnvConfig {
      * sampled requests for false positives. Omit to leave them off.
      */
     managedRulesAction?: 'count' | 'block';
+  };
+  /**
+   * Traffic, error and task-count alarms plus a monthly budget, all sent to one
+   * SNS topic (see monitoring-stack). Omit → no monitoring stack. Subscribe to
+   * the topic after the first deploy (DEPLOYMENT.md); addresses are kept out of
+   * this file.
+   */
+  alerts?: {
+    /** Alarm when CloudFront serves more requests than this in 5 minutes. */
+    requestsPer5Min: number;
+    /** Alarm when more than this percentage of requests get a 5xx for 10 minutes. */
+    errorRatePercent: number;
+    /** Budget for the whole AWS account, in USD per month. */
+    monthlyBudgetUsd: number;
   };
   backend: {
     cpu: number;
@@ -299,9 +321,18 @@ export const envConfig: Record<EnvName, EnvConfig> = {
     waf: {
       action: 'count',
       apiRequestsPer5MinPerIp: 10_000,
+      siteRequestsPer5MinPerIp: 15_000,
       venueCidrs: [],
       venueApiRequestsPer5MinPerIp: 100_000,
+      venueSiteRequestsPer5MinPerIp: 150_000,
       managedRulesAction: 'count',
+    },
+    // Starting guesses: adjust them to the real bill and traffic. Raise
+    // requestsPer5Min for the con, when far more people use the site.
+    alerts: {
+      requestsPer5Min: 50_000,
+      errorRatePercent: 5,
+      monthlyBudgetUsd: 200,
     },
     backend: {
       cpu: 256,

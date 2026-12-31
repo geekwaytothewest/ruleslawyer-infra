@@ -4,6 +4,7 @@ import { EnvName, envConfig, orgName } from '../lib/config';
 import { NetworkStack } from '../lib/network-stack';
 import { DataStack } from '../lib/data-stack';
 import { ServicesStack } from '../lib/services-stack';
+import { MonitoringStack } from '../lib/monitoring-stack';
 
 const app = new cdk.App();
 
@@ -35,5 +36,15 @@ new ServicesStack(app, id('services'), {
   originVerifySecret: network.originVerifySecret,
   frontendServerSecret: network.frontendServerSecret,
 });
+
+if (config.alerts) {
+  new MonitoringStack(app, id('monitoring'), {
+    env,
+    envName,
+    config,
+    alerts: config.alerts,
+    distribution: network.distribution,
+  });
+}
 
 app.synth();

@@ -309,6 +309,21 @@ function handler(event) {
       responseHeadersPolicy: securityHeaders,
     };
 
+    // The dashboard's build output. File names contain a content hash and Next.js
+    // sends a one-year immutable Cache-Control, so the edge can keep them and a
+    // flood of asset requests doesn't reach the frontend tasks.
+    const nextStaticBehavior: cloudfront.BehaviorOptions = {
+      origin: albOrigin,
+      viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+      allowedMethods: cloudfront.AllowedMethods.ALLOW_GET_HEAD,
+      cachePolicy: cloudfront.CachePolicy.CACHING_OPTIMIZED,
+      // Host is required: CloudFront checks the ALB's certificate (issued for
+      // config.domainName) against it, and without it every request is a 502.
+      // No cookies are forwarded, so none can affect a shared response.
+      originRequestPolicy: cloudfront.OriginRequestPolicy.HOST_HEADER_ONLY,
+      responseHeadersPolicy: securityHeaders,
+    };
+
     const spaBehavior = (): cloudfront.BehaviorOptions => ({
       origin: s3Origin,
       viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
@@ -370,8 +385,9 @@ function handler(event) {
         '/legacy/librarian/*': spaBehavior(),
         '/legacy/playandwin': spaBehavior(),
         '/legacy/playandwin/*': spaBehavior(),
-        // API → ALB. Everything else (apex `/`, the dashboard's routes and
-        // `/_next/*` assets, etc.) falls through to the default behavior → ALB,
+        '/_next/static/*': nextStaticBehavior,
+        // API → ALB. Everything else (apex `/`, the dashboard's routes,
+        // `/_next/image`, etc.) falls through to the default behavior → ALB,
         // where the frontend service's `/*` rule serves the dashboard.
         '/api/*': albBehavior,
       },
@@ -390,11 +406,11 @@ function handler(event) {
   }
 
   /**
-   * WAF web ACL attached to CloudFront: per-IP rate limits on /api/*, plus the
-   * AWS managed rule groups when `waf.managedRulesAction` is set. See
+   * WAF web ACL attached to CloudFront: per-IP rate limits on /api/* and on the
+   * whole site, plus the AWS managed rule groups when `waf.managedRulesAction` is set. See
    * `EnvConfig.waf` for why the rate limits are flood guards only: per-user
    * limits live in the backend. Requests carrying `frontendServerSecret` in
-   * FRONTEND_SERVER_HEADER skip the general per-IP limit. A CLOUDFRONT-scoped
+   * FRONTEND_SERVER_HEADER skip the general per-IP limits. A CLOUDFRONT-scoped
    * ACL must be created in us-east-1, where this stack already is (the ACM
    * cert above has the same requirement).
    */
@@ -462,8 +478,13 @@ function handler(event) {
     const rules: wafv2.CfnWebACL.RuleProperty[] = [];
 
     if (venueCidrs.length > 0) {
-      if (waf.venueApiRequestsPer5MinPerIp === undefined) {
-        throw new Error('waf.venueCidrs is set but waf.venueApiRequestsPer5MinPerIp is not');
+      if (
+        waf.venueApiRequestsPer5MinPerIp === undefined ||
+        waf.venueSiteRequestsPer5MinPerIp === undefined
+      ) {
+        throw new Error(
+          'waf.venueCidrs needs both waf.venueApiRequestsPer5MinPerIp and waf.venueSiteRequestsPer5MinPerIp',
+        );
       }
       const venueIps = new wafv2.CfnIPSet(this, 'VenueIpSet', {
         name: `${prefix}-venue`,
@@ -496,6 +517,24 @@ function handler(event) {
         }),
         visibilityConfig: visibility('api-rate-ip'),
       });
+      rules.push({
+        name: 'SiteRatePerVenueIp',
+        priority: 2,
+        action,
+        statement: rateLimit(waf.venueSiteRequestsPer5MinPerIp, isVenue),
+        visibilityConfig: visibility('site-rate-venue-ip'),
+      });
+      rules.push({
+        name: 'SiteRatePerIp',
+        priority: 3,
+        action,
+        statement: rateLimit(waf.siteRequestsPer5MinPerIp, {
+          andStatement: {
+            statements: [notFrontendServer, { notStatement: { statement: isVenue } }],
+          },
+        }),
+        visibilityConfig: visibility('site-rate-ip'),
+      });
     } else {
       rules.push({
         name: 'ApiRatePerIp',
@@ -505,6 +544,13 @@ function handler(event) {
           andStatement: { statements: [isApi, notFrontendServer] },
         }),
         visibilityConfig: visibility('api-rate-ip'),
+      });
+      rules.push({
+        name: 'SiteRatePerIp',
+        priority: 3,
+        action,
+        statement: rateLimit(waf.siteRequestsPer5MinPerIp, notFrontendServer),
+        visibilityConfig: visibility('site-rate-ip'),
       });
     }
 
@@ -542,7 +588,7 @@ function handler(event) {
     const webAcl = new wafv2.CfnWebACL(this, 'WebAcl', {
       name: prefix,
       description:
-        'Per-IP flood protection for /api and AWS managed rules. Per-user limits are in the backend.',
+        'Per-IP flood protection for the site and /api, and AWS managed rules. Per-user limits are in the backend.',
       scope: 'CLOUDFRONT',
       defaultAction: { allow: {} },
       rules,
