@@ -347,7 +347,7 @@ export const envConfig: Record<EnvName, EnvConfig> = {
         playAndWin: 'https://library.geekway.com',
         ruleslawyerFrontend: 'https://library.geekway.com',
       },
-      // The Play & Win picker. Its account needs the attendee role at the
+      // The Play and Win picker. Its account needs the attendee role at the
       // convention: add the email on the convention's Users page.
       m2mClients: [
         // TODO: the picker's own Auth0 client ID (AUTH0_CLIENT_ID in its env
