@@ -112,6 +112,14 @@ export class DataStack extends cdk.Stack {
         envName === 'prod' ? cdk.RemovalPolicy.RETAIN : cdk.RemovalPolicy.SNAPSHOT,
     });
 
+    // The public endpoint is a deliberate choice for now (see config).
+    if (dbPubliclyAccessible) {
+      cdk.Validations.of(db).acknowledge({
+        id: 'CloudFormation-Validate::W9011',
+        reason: 'Intentional: access is limited by the dbAllowedCidrs security group allowlist; bastion/VPN preferred long-term',
+      });
+    }
+
     new cdk.CfnOutput(this, 'DbEndpoint', { value: db.instanceEndpoint.hostname });
   }
 }
