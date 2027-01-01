@@ -36,6 +36,17 @@ clients:
     web_origins:
       - "##APP_BASE_URL##"
       - "http://localhost:8084"
+    # Non-rotating, unlike the SPAs: the secret already binds the token to this
+    # client, and parallel requests (or a lost response) can reuse the token held
+    # in the session cookie, which rotation would treat as theft and revoke.
+    refresh_token:
+      rotation_type: non-rotating
+      expiration_type: expiring
+      token_lifetime: 2592000
+      idle_token_lifetime: 1296000
+      leeway: 0
+      infinite_token_lifetime: false
+      infinite_idle_token_lifetime: false
 
   # Swagger UI at /api/docs. In-browser, public client (PKCE), no refresh tokens.
   - name: ruleslawyer-swagger
