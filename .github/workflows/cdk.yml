@@ -46,6 +46,12 @@ permissions:
 env:
   AWS_REGION: us-east-1
 
+# Naming bash explicitly makes GitHub run steps with `-o pipefail` (the implicit
+# default doesn't), so a failing `cdk diff ... | tee` fails its step.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   # ── PR: build + `cdk diff` for both envs (read-only, no approval gate) ──
   # Assumes a dedicated read-only diff role (`geekway-<env>-github-infra-diff`,
