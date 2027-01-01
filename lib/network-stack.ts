@@ -324,6 +324,28 @@ function handler(event) {
       responseHeadersPolicy: securityHeaders,
     };
 
+    // Cover art: public and not throttled by the backend, and each request reads
+    // an image from the database. The dashboard changes `v` when a game's art
+    // does, so it's the only part of the request that can pick another cached
+    // copy. The backend sends Cache-Control with images only, so errors aren't
+    // kept (beyond CloudFront's default 10 seconds).
+    const coverBehavior: cloudfront.BehaviorOptions = {
+      origin: albOrigin,
+      viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+      allowedMethods: cloudfront.AllowedMethods.ALLOW_GET_HEAD,
+      cachePolicy: new cloudfront.CachePolicy(this, 'CoverCachePolicy', {
+        cachePolicyName: `${orgName}-${envName}-covers`,
+        comment: 'Cover art, keyed on path and ?v=',
+        queryStringBehavior: cloudfront.CacheQueryStringBehavior.allowList('v'),
+        minTtl: cdk.Duration.seconds(0),
+        defaultTtl: cdk.Duration.seconds(0),
+        maxTtl: cdk.Duration.days(1),
+      }),
+      // Host is required, as above.
+      originRequestPolicy: cloudfront.OriginRequestPolicy.HOST_HEADER_ONLY,
+      responseHeadersPolicy: securityHeaders,
+    };
+
     const spaBehavior = (): cloudfront.BehaviorOptions => ({
       origin: s3Origin,
       viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
@@ -386,6 +408,9 @@ function handler(event) {
         '/legacy/playandwin': spaBehavior(),
         '/legacy/playandwin/*': spaBehavior(),
         '/_next/static/*': nextStaticBehavior,
+        // Ahead of '/api/*', as the first match wins.
+        '/api/game/*/cover': coverBehavior,
+        '/api/copy/*/cover': coverBehavior,
         // API → ALB. Everything else (apex `/`, the dashboard's routes,
         // `/_next/image`, etc.) falls through to the default behavior → ALB,
         // where the frontend service's `/*` rule serves the dashboard.
